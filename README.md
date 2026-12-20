@@ -58,6 +58,12 @@ flowchart TD
     mqtt -->|Machine telemetry| red
 ```
 
+The Node-RED flow fans the broker telemetry out to three machine-specific preprocessing branches.
+
+![Node-RED flow routing incoming MQTT telemetry to the machine branches and storage](docs/img/nodered_flux.png)
+
+[View the machine preprocessing subflow](docs/img/nodered_sousflux.png).
+
 ## Why MQTT, REST, and WebSocket?
 
 | | MQTT | REST / HTTP | WebSocket |
@@ -128,6 +134,16 @@ Open the live page, the Grafana dashboard, and the ThingsBoard alarm view. The `
 | InfluxDB | http://localhost:8086 | Query the time series |
 | Mosquitto | `localhost:1883` | Receive MQTT telemetry |
 
+**Live predictions.** The WebSocket page shows each machine’s probability and the alarm threshold.
+
+![WebSocket dashboard with failure probabilities for three machines](docs/img/live_websocket.png)
+
+**Telemetry history.** Grafana shows the measurements and model output stored in InfluxDB.
+
+![Telemetry and failure probability in Grafana](docs/img/grafana_dashboard.png)
+
+See the [ThingsBoard alarm example](docs/img/tb_alarmes.png) and [alarm rule chain](docs/img/tb_rule_chain.png).
+
 The demo configuration is in [Docker Compose](docker-compose.yml), the [cloud guide](docs/03_couche_cloud.md), and the [setup script](scripts/setup_plateformes.py). Use credentials specific to your environment if you share an instance.
 
 ### 4. Reproduce the benchmark and export history
@@ -177,10 +193,6 @@ The test set contains 2,000 rows with a 3.4% failure rate. These are the results
 
 A higher threshold reduces false alarms and misses more failures. ThingsBoard stores the alarm threshold as a shared device attribute so it can be changed while the system is running.
 
-## Demo screenshots
-
-![Telemetry and failure probability in Grafana](docs/img/grafana_dashboard.png)
-
-[WebSocket live view](docs/img/live_websocket.png) · [Node-RED flow](docs/img/nodered_flux.png) · [ThingsBoard alarms](docs/img/tb_alarmes.png) · [Confusion matrix](ml/artifacts/confusion_matrix.png)
+[View the confusion matrix](ml/artifacts/confusion_matrix.png).
 
 See [docs/](docs/) for the full walkthrough and [reports/benchmark.md](reports/benchmark.md) for the benchmark data.

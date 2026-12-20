@@ -23,3 +23,11 @@ Thumbs.db
 # Logos tiers (marques déposées, déjà intégrés au .pptx)
 presentation/logos/
 ~$*
+
+# Course submission, presentation, and rehearsal notes
+/presentation/
+/Projets_iot_MASTER.pdf
+/docs/06_questions_reponses.md
+
+# Local benchmark reports
+/reports/
