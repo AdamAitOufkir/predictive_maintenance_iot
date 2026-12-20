@@ -1,38 +1,67 @@
-# Projet 11 : Maintenance prédictive d'équipements industriels (IoT + IA)
+# Maintenance prédictive d’équipements industriels
 
-Simuler les capteurs de 3 machines industrielles (dataset **AI4I 2020**), transporter les mesures
-en **MQTT**, prédire une panne avec un **RandomForest**, stocker dans **InfluxDB**, visualiser dans
-**Grafana**, pousser la prédiction en direct par **WebSocket**, et déclencher une **alarme CRITICAL
-dans ThingsBoard** dont le seuil est un **attribut partagé** modifiable sans redéploiement.
+Ce projet simule trois machines industrielles et suit leurs mesures jusqu’à une prédiction de panne et une alarme. Il s’appuie sur les données AI4I 2020 pour l’entraînement et la simulation.
 
-> Documentation détaillée, couche par couche : dossier [docs/](docs/)
-> Présentation (5 min) : [presentation/soutenance_projet11.pptx](presentation/soutenance_projet11.pptx)
+## Fonctionnalités
 
----
+- Simuler trois capteurs et publier leurs mesures en MQTT avec QoS 1.
+- Prétraiter les mesures dans Node-RED et obtenir une probabilité de panne via FastAPI.
+- Enregistrer les mesures dans InfluxDB, les visualiser dans Grafana et diffuser les prédictions par WebSocket.
+- Déclencher une alarme dans ThingsBoard avec un seuil modifiable par machine, sans redéploiement.
+- Exporter l’historique via REST et comparer MQTT, REST et WebSocket sur une charge identique.
 
-## 1. Architecture en 3 niveaux
+## Stack technique
 
-```
- ┌─────── CAPTEUR ───────┐   ┌──── RÉSEAU ────┐   ┌──────────────── CLOUD / APPLICATION ────────────────┐
+| Rôle | Outils |
+|---|---|
+| Capteurs et réseau | Python, Paho MQTT, Mosquitto |
+| Traitement | Node-RED et FastAPI |
+| Modèle | scikit-learn, Random Forest, pandas et joblib |
+| Données et suivi | InfluxDB, Grafana, ThingsBoard CE |
+| Exécution | Docker Compose, Uvicorn et WebSocket |
 
-  ai4i2020.csv (test)            Mosquitto              Node-RED  (sous-flux Prétraitement_Machine × 3)
-        │                        :1883                     │            │                 │
-        ▼        MQTT QoS 1        │       MQTT             │ HTTP POST  │ HTTP write      │ MQTT (API passerelle)
-  simulator.py ─────────────────▶ usine/+/telemetry ──────▶│ /predict   ▼                 ▼
-  (machines M1, M2, M3)                                    ▼          InfluxDB ──▶ Grafana  ThingsBoard CE
-                                                       api.py          :8086       :3000    :8080 / :1884
-                                                   (FastAPI + RF)                           Rule Chain → alarme
-                                                     :8000                                  CRITICAL si
-                                                       │ WebSocket /ws                      panne_probable > threshold
-                                                       ▼                                         ▲
-                                                   live.html (jauge en direct)                   │ REST GET /api/plugins/telemetry/…
-                                                                                          rest_history.py → data/history.csv
+## Architecture en trois niveaux
+
+```mermaid
+flowchart TD
+    subgraph capteurs["1. Capteurs"]
+        csv["AI4I 2020 · données de test"]
+        sim["Simulateur · machines M1, M2 et M3"]
+        csv --> sim
+    end
+
+    subgraph reseau["2. Réseau"]
+        mqtt["Mosquitto · port 1883"]
+    end
+
+    subgraph application["3. Application et suivi"]
+        red["Node-RED · validation par machine"]
+        api["FastAPI · prédiction Random Forest"]
+        live["Page live · jauge de panne"]
+        influx["InfluxDB · séries temporelles"]
+        grafana["Grafana · tableau de bord"]
+        tb["ThingsBoard · seuil partagé par machine"]
+        alarm["Alarme CRITICAL"]
+        hist["Export CSV · data/history.csv"]
+
+        red -->|POST /predict| api
+        api -->|Probabilité de panne| red
+        api -->|WebSocket /ws| live
+        red -->|Écriture HTTP| influx
+        influx --> grafana
+        red -->|MQTT passerelle| tb
+        tb -->|Probabilité supérieure au seuil| alarm
+        tb -->|Historique via REST| hist
+    end
+
+    sim -->|MQTT QoS 1| mqtt
+    mqtt -->|Télémétrie des machines| red
 ```
 
 **Un rôle par protocole** : MQTT pour le **flux** de mesures, REST pour le **batch** (historique de
 ré-entraînement, appel du modèle), WebSocket pour le **push temps réel** vers le navigateur.
 
-## 2. Pourquoi MQTT, REST et WebSocket ?
+## Pourquoi MQTT, REST et WebSocket ?
 
 | | **MQTT** | **REST / HTTP** | **WebSocket** |
 |---|---|---|---|
@@ -55,49 +84,77 @@ Résultats complets : [reports/benchmark.md](reports/benchmark.md).
   toutes les secondes gaspillerait ~500 o par requête même sans nouveauté. Avec WebSocket, la connexion
   reste ouverte et **le serveur pousse** chaque prédiction dès qu'elle existe.
 
-## 3. Lancer le projet (Ubuntu / WSL)
+## Installation et démonstration
 
-Prérequis : Docker + Docker Compose, Python 3.11+, ~4 Go de RAM libre (ThingsBoard), ~5 Go de disque.
+Prérequis : Python 3.11 ou plus récent, Docker avec Compose, environ 4 Go de mémoire libre et 5 Go d’espace disque. Les commandes ci-dessous utilisent Bash sous Linux ou WSL. Lancez le projet sur une machine de démonstration, car les services utilisent une configuration locale de test.
+
+### 1. Préparer Python et entraîner le modèle
 
 ```bash
-# 0. Dépendances Python
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-# 1. Entraîner le modèle (télécharge AI4I 2020 ; sans Internet -> données synthétiques)
-python -m ml.train                      # -> ml/artifacts/ + data/test.csv
-
-# 2. Démarrer les 5 services (ThingsBoard met ~2 min au premier démarrage)
-docker compose up -d
-
-# 3. Démarrer l'API d'inférence (REST + WebSocket) dans un 2e terminal
-uvicorn src.api:app --host 0.0.0.0 --port 8000
-
-# 4. Configurer Node-RED + ThingsBoard (devices, attribut threshold, rule chain)
-python scripts/setup_plateformes.py     # ou à la main : docs/05_deroulement_demo.md
-
-# 5. Lancer les capteurs simulés
-python src/simulator.py --demo          # --demo = ~20 % de pannes pour voir des alarmes vite
-
-# 6. Benchmark des 3 protocoles (100 messages chacun)
-python src/benchmark.py --n 100         # -> reports/benchmark.md + .csv
-
-# 7. Historique REST pour le ré-entraînement
-python src/rest_history.py --hours 1    # -> data/history.csv
+git clone https://github.com/AdamAitOufkir/predictive_maintenance_iot.git
+cd predictive_maintenance_iot
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m ml.train
 ```
 
-| Service | URL | Identifiants |
+L’entraînement prépare `data/test.csv` et les fichiers de modèle dans `ml/artifacts/`. Le script utilise AI4I 2020 et peut générer des données synthétiques si le téléchargement échoue et que le jeu de données local manque.
+
+### 2. Démarrer la plateforme
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+ThingsBoard peut prendre quelques minutes au premier démarrage. Sur cette même machine, ouvrez un deuxième terminal à la racine du dépôt pour l’API :
+
+```bash
+source .venv/bin/activate
+uvicorn src.api:app --host 0.0.0.0 --port 8000
+```
+
+Node-RED, dans Docker, appelle l’API de l’hôte. Depuis le premier terminal, vérifiez l’API puis configurez le flux et les appareils ThingsBoard :
+
+```bash
+curl http://localhost:8000/health
+python scripts/setup_plateformes.py
+```
+
+Le script prépare les appareils M1, M2 et M3, l’attribut partagé `threshold`, la chaîne d’alarme et le flux Node-RED. Le [guide de démonstration](docs/05_deroulement_demo.md) et le [guide de la couche cloud](docs/03_couche_cloud.md) décrivent les étapes manuelles de vérification.
+
+### 3. Lancer les capteurs et observer les résultats
+
+```bash
+python src/simulator.py --demo
+```
+
+Ouvrez la page live, le tableau de bord Grafana et les alarmes ThingsBoard. Le mode `--demo` augmente volontairement la fréquence des pannes pour rendre les alarmes visibles. Dans ThingsBoard, modifiez l’attribut partagé `threshold` d’une machine pour tester la règle sans redémarrer les services.
+
+| Service | Adresse locale | Utilisation |
 |---|---|---|
-| Page live (WebSocket) | http://localhost:8000 | – |
-| Grafana | http://localhost:3000 (dashboard « Projet 11 ») | admin / admin |
-| ThingsBoard | http://localhost:8080 | tenant@thingsboard.org / tenant |
-| Node-RED | http://localhost:1880 | – |
-| InfluxDB | http://localhost:8086 | admin / admin12345 (token `projet11-token`) |
-| Mosquitto | mqtt://localhost:1883 | anonyme |
+| Page live | http://localhost:8000 | Voir les prédictions diffusées par WebSocket |
+| Grafana | http://localhost:3000 | Consulter la télémétrie dans le tableau de bord « Projet 11 » |
+| ThingsBoard | http://localhost:8080 | Voir les appareils et les alarmes, et modifier leur seuil |
+| Node-RED | http://localhost:1880 | Inspecter le trajet des mesures et l’appel au modèle |
+| InfluxDB | http://localhost:8086 | Examiner les séries temporelles |
+| Mosquitto | `localhost:1883` | Recevoir les mesures MQTT |
 
-Arrêt : `docker compose down` (garde les données) ou `docker compose down -v` (remise à zéro).
+Les paramètres de démonstration sont renseignés dans [Docker Compose](docker-compose.yml), dans le [guide cloud](docs/03_couche_cloud.md) et dans le [script de configuration](scripts/setup_plateformes.py). Utilisez des identifiants propres à votre environnement si vous partagez l’instance.
 
-## 4. Contenu du dépôt
+### 4. Reproduire le benchmark et exporter l’historique
+
+Pendant que la plateforme fonctionne, exécutez ces commandes dans un autre terminal à la racine après avoir activé `.venv` :
+
+```bash
+python src/benchmark.py --n 100
+python src/rest_history.py --hours 1
+```
+
+Le benchmark écrit dans `reports/`. L’export REST écrit dans `data/history.csv`. Arrêtez le simulateur et l’API avec Ctrl+C, puis lancez `docker compose down` pour arrêter la plateforme tout en conservant ses volumes.
+
+## Contenu du dépôt
 
 ```
 docker-compose.yml          5 services : mosquitto, nodered, thingsboard, influxdb, grafana
@@ -119,10 +176,10 @@ src/
   benchmark.py              comparatif MQTT / REST / WebSocket
 scripts/setup_plateformes.py  configuration automatique Node-RED + ThingsBoard
 reports/benchmark.md        tableau comparatif des protocoles
-docs/                       explications détaillées par couche + antisèche Q&R
+docs/                       explications détaillées par couche
 ```
 
-## 5. Résultats
+## Résultats
 
 **Modèle** (jeu de test : 2 000 lignes, 3,4 % de pannes)
 
@@ -133,3 +190,8 @@ docs/                       explications détaillées par couche + antisèche Q&
 
 Le seuil est un compromis : plus haut, moins de fausses alertes mais plus de pannes ratées.
 C'est pourquoi il est stocké dans un **attribut partagé ThingsBoard**, réglable à chaud.
+
+## Captures de la démonstration
+![Télémétrie et probabilité de panne dans Grafana](docs/img/grafana_dashboard.png)
+[Page live WebSocket](docs/img/live_websocket.png) · [Flux Node-RED](docs/img/nodered_flux.png) · [Alarmes ThingsBoard](docs/img/tb_alarmes.png) · [Matrice de confusion](ml/artifacts/confusion_matrix.png)
+Retrouvez les détails du modèle et de la démonstration dans [docs/](docs/).
